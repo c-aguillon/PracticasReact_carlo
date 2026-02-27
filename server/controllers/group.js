@@ -1,0 +1,168 @@
+import mongoose from "mongoose";
+import { Group, GroupMessage, User } from "../models/index.js";
+import { getFilePath } from "../utils/image.js";
+
+function create(req,res){
+    const group = new Group(req.body);
+    group.creator = req.user.user_id
+    
+    let participants = JSON.parse(req.body.participants);
+    participants.push(req.user.user_id);
+    group.participants =  participants;
+    
+    if(req.files.image){
+        const imagePath = getFilePath(req.files.image)
+        group.image=imagePath
+    }
+    group.save()
+    .then(groupStorage => {
+        if(!groupStorage){
+            res.status(400).send({msg:"Error al crear el grupo"});
+        }else{
+            res.status(201).send(groupStorage);
+        }
+    })
+    .catch(error => {
+        res.status(500).send({msg:"Error del server"})
+    });
+}
+
+async function getAll(req,res){
+    const {user_id} = req.user;
+    try{
+        const userIdAsObject = new mongoose.Types.ObjectId(user_id);
+        const groups = await Group.find({})
+            .populate("creator")
+            .populate("participants")
+            .exec();
+        const arrayGroups = [];
+        for(const group of groups){
+            const response = await GroupMessage.findOne({group:group._id})
+            .sort({createdAt: -1});
+            arrayGroups.push({
+                ...group._doc,
+                last_message_date: response ? response.createdAt: null
+            });
+        }
+        res.status(200).send(arrayGroups);
+        console.log(groups);
+    }catch(error){
+        console.log(error);
+        res.status(500).send({msg:"Error al obtener todos los grupos"});
+    }
+}
+
+async function getGroup(req,res) {
+    const group_id=req.params.id;
+    try{
+        const groupStorage = await Group.findById(group_id)
+            .populate("creator")
+            .populate("participants")
+            .exec();
+        if(!groupStorage){
+            return res.status(400).send({msg:"No se puede obtener la información del grupo. El ID no existe"});
+        }
+        res.status(200).send(groupStorage);
+    }catch(error){
+        console.error("Error al buscar el grupo:", error);
+        if(error.name == "CastError"){
+            return res.status(400).send({msg:"Formato de ID no valido"});
+        }
+        res.status(500).send({msg:"Error del server"})
+    }
+}
+
+async function updateGroup(req,res) {
+    const {id} = req.params;
+    const {name} = req.body;
+    const updateData= {};
+
+    try{
+        if (name){
+            updateData.name=name;
+        }
+        if (req.files && req.files.image){
+            const imagePath= getFilePath(req.files.image);
+            updateData.image=imagePath;
+        }
+        const updateGroup = await Group.findByIdAndUpdate(id,updateData,{new:true});
+        if(!updateGroup){
+            return res.status(400).send({msg:"Grupo no encontrado"});
+        }
+        res.status(200).send({image:updateGroup.image,name:updateGroup.name});
+    }catch(error){
+        console.error("Error al actualizar el grupo:",error);
+        if(error.name=="CastError"){
+            return res.status(400).send({msg:"Formato de ID invalido"});
+        }
+        res.status(500).send({msg:"Error del server al actualizar"})
+    }
+}
+
+async function exitGroup(req,res) {
+    const {id} = req.params;
+    const {user_id} = req.user;
+    try{
+        const group = await Group.findById(id);
+        if(!group){
+            return res.status(400).send({msg:"Grupo no encontrado"})
+        }
+        group.participants = group.participants.filter(
+            participant => participant.toString() !== user_id.toString()
+        );
+        await group.save();
+        
+        res.status(200).send({msg:"Salida Exitosa"})
+    }catch(error){
+        console.error('Error al salir del grupo:',error);
+        res.status(500).send({msg:"Error al salir del grupo por problemas en el server"});
+    }
+}
+
+async function addParticipants(req, res) {
+    const {id} = req.params;
+    const {users_id} = req.body;
+    const group = await Group.findById(id);
+    console.log(users_id[0]);
+    const users = await User.find({_id:users_id});
+
+    const arrayObjectIds=[];
+    users.forEach((user)=> {
+        arrayObjectIds.push(user._id)
+    });
+
+    if(!group){
+        return res.status(404).json({message: "Grupo no encontrado"})
+    }
+    const newData = {
+        ...group.doc,
+        participants : [...group.participants,...arrayObjectIds]
+    };
+    await Group.findByIdAndUpdate(id,newData);
+    res.status(200).send({msg:"Participantes agregados correctamente"})
+}
+
+async function banParticipants(req,res) {
+    const {group_id,user_id} = req.body;
+    const group = await Group.findById(group_id);
+    console.log(group);
+    const newParticipants = group.participants.filter(
+        (participant) => participant.toString()!== user_id
+    );
+    const newData = {
+        ...group._doc,
+        participants:newParticipants
+    }
+    await Group.findByIdAndUpdate(group_id,newData);
+    res.status(200).send({msg:"Usuario que salio del grupo"})
+}
+
+export const GroupController={
+    create,
+    getAll,
+    getGroup,
+    updateGroup,
+    exitGroup,
+    addParticipants,
+    banParticipants
+};
